@@ -3,6 +3,8 @@ import { deleteCustomer } from '../services/deletion';
 import { z } from 'zod';
 import {
   requireAuth,
+  requireCorporate,
+  requireRole,
   resolveActor,
   resolveBranchScope,
   resolveWriteBranch,
@@ -30,6 +32,12 @@ import {
   updateCustomer,
 } from '../services/customers';
 import { createPaperContract, deletePaperContract } from '../services/paperContracts';
+import {
+  bookSquarePayment,
+  DEFAULT_DAYS,
+  MAX_DAYS,
+  squarePaymentsForCustomer,
+} from '../services/squareActivity';
 import { PAYMENT_TYPES } from '../types/serviceAgreement';
 import { listProperties } from '../services/properties';
 import { CUSTOMER_STATUSES, PREFERRED_CONTACTS } from '../types/models';
@@ -360,5 +368,47 @@ customersRouter.post(
     const body = parse(agreementBodySchema, req.body);
     const scope = resolveBranchScope(req, req.query.branch_id as string | undefined);
     res.status(201).json({ data: await createAgreement(id, scope, body, resolveActor(req)) });
+  }),
+);
+
+// ── Square payments ───────────────────────────────────────────────────────
+
+const squareDaysSchema = z.object({
+  days: z.coerce.number().int().min(1).max(MAX_DAYS).default(DEFAULT_DAYS),
+});
+
+/**
+ * What Square says this customer was charged, each marked booked here or not.
+ * A branch can see its own customers' — "did Janice get charged?" should not
+ * need the Square login — but booking one onto an invoice is billing, which
+ * stays corporate's, as it is on the Invoices screen.
+ */
+customersRouter.get(
+  '/:id/square-payments',
+  requireRole('corporate', 'branch'),
+  asyncHandler(async (req, res) => {
+    const { id } = parse(idParamSchema, req.params);
+    const { days } = parse(squareDaysSchema, req.query);
+    const scope = resolveBranchScope(req, req.query.branch_id as string | undefined);
+    res.json({ data: await squarePaymentsForCustomer(id, scope, days) });
+  }),
+);
+
+const bookSquareParamsSchema = z.object({
+  id: z.string().uuid('id must be a UUID'),
+  paymentId: z.string().trim().min(1).max(192),
+});
+const bookSquareBodySchema = z.object({ invoice_id: z.string().uuid('invoice_id must be a UUID') });
+
+customersRouter.post(
+  '/:id/square-payments/:paymentId/book',
+  requireCorporate,
+  asyncHandler(async (req, res) => {
+    const { id, paymentId } = parse(bookSquareParamsSchema, req.params);
+    const { invoice_id } = parse(bookSquareBodySchema, req.body);
+    const scope = resolveBranchScope(req, req.query.branch_id as string | undefined);
+    res.status(201).json({
+      data: await bookSquarePayment(id, paymentId, invoice_id, scope, resolveActor(req)),
+    });
   }),
 );

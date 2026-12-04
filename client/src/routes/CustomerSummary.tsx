@@ -22,6 +22,7 @@ import type { Invoice, MessageTemplate, Property } from '../../../src/types/mode
 import { PAYMENT_TYPE_LABELS, PHONE_TYPES, type AgreementModel, type NoteKind, type PhoneType } from '../../../src/types/serviceAgreement';
 import { useAuth } from '@/auth/AuthContext';
 import { ConfirmDelete } from '@/components/ConfirmDelete';
+import { SquarePaymentsCard, UpdateCardButton } from '@/components/CustomerPayments';
 import { DataTable } from '@/components/DataTable';
 import { Disclosure } from '@/components/Disclosure';
 import { InlineForm } from '@/components/InlineForm';
@@ -75,8 +76,9 @@ export function CustomerSummary(): JSX.Element {
   const { data, loading, error, reload } = useQuery(() => api.get<Summary>(`/customers/${id}/summary`), [id]);
   const [propertyId, setPropertyId] = React.useState<string | null>(null);
   const [serviceInfoOpen, setServiceInfoOpen] = React.useState(false);
-  // Billing is corporate work, as on the Invoices screen.
-  const { isCorporate } = useAuth();
+  // Billing is corporate work, as on the Invoices screen. A branch can still
+  // check what Square charged its own customers.
+  const { isCorporate, isBranch } = useAuth();
 
   if (loading && !data) return <Loading />;
   if (error) return <ErrorNotice message={error} />;
@@ -110,6 +112,13 @@ export function CustomerSummary(): JSX.Element {
               <Button asChild variant="ghost" className="justify-start">
                 <a href="#invoices">
                   <Receipt className="size-4" /> Invoice History
+                </a>
+              </Button>
+            ) : null}
+            {isCorporate || isBranch ? (
+              <Button asChild variant="ghost" className="justify-start">
+                <a href="#square-payments">
+                  <CreditCard className="size-4" /> Square Payments
                 </a>
               </Button>
             ) : null}
@@ -168,6 +177,8 @@ export function CustomerSummary(): JSX.Element {
 
         {isCorporate ? <InvoicesCard summary={data} /> : null}
 
+        {isCorporate || isBranch ? <SquarePaymentsCard customerId={customer.id} /> : null}
+
         <NotesCard customerId={customer.id} />
 
         <AddressesSection summary={data} onChanged={reload} />
@@ -209,6 +220,13 @@ function ServiceAddressCard({
             <CreditCard className={cn('size-4', card ? 'text-good' : 'text-muted-foreground')} />
             {card ? `${card.brand ?? 'Card'} ••${card.last4}` : 'No card'}
           </span>
+          {summary.active_contract?.contract_id ? (
+            <UpdateCardButton
+              contractId={summary.active_contract.contract_id}
+              customerName={customer.first_name}
+              currentCard={card ? `${card.brand ?? 'card'} ••${card.last4}` : null}
+            />
+          ) : null}
           <span>
             Balance: <strong className={cn(Number(summary.balance) > 0 && 'text-serious')}>{money(summary.balance)}</strong>
           </span>
