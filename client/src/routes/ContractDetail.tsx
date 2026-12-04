@@ -306,15 +306,29 @@ function CardSection({
         </div>
       ) : null}
 
-      {isActive && (!contract.payment_method_last4 || autopayLapsed) ? (
-        <div className="mt-3">
+      {/* With a card on file this is how a customer changes it: the new card
+          replaces the old one once they finish, and the old one stays until then. */}
+      {isActive ? (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
           <Button
             type="button"
+            variant={contract.payment_method_last4 && !autopayLapsed ? 'secondary' : 'default'}
             disabled={pending}
             onClick={() => run(() => api.post('/card-setups', { contract_id: id }))}
           >
-            {open ? 'Send the link again' : 'Ask the customer for a card'}
+            {open
+              ? 'Send the link again'
+              : !contract.payment_method_last4
+                ? 'Ask the customer for a card'
+                : autopayLapsed
+                  ? 'Ask for the card again'
+                  : 'Send a link for a new card'}
           </Button>
+          {contract.payment_method_last4 && !autopayLapsed && !open ? (
+            <span className="text-xs text-muted-foreground">
+              For a customer whose card changed: they sign and add the new one themselves, and it replaces this one.
+            </span>
+          ) : null}
         </div>
       ) : null}
 

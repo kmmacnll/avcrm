@@ -409,6 +409,8 @@ A suspension is only lifted by corporate, never by the automatic refresh.
 | GET | `/customers/:id/properties` | any | |
 | PATCH | `/customers/:id` | any | |
 | DELETE | `/customers/:id?confirm=DELETE` | any | Takes their contracts, invoices and payments too: corporate or the branch sign-in only, once anything is signed |
+| GET | `/customers/:id/square-payments?days=` | corporate, branch | What Square charged them, each marked booked here or not — see [Charges made in Square itself](#charges-made-in-square-itself) |
+| POST | `/customers/:id/square-payments/:paymentId/book` | corporate | Books one onto an invoice, with Square's amount and date |
 | GET | `/properties` | any | `customer_id`, `priority_flag`, `search` |
 | GET | `/properties/check-duplicate` | any | Warns before the rep signs |
 | POST | `/properties` | any | 409 with details if the address exists |
@@ -1356,6 +1358,49 @@ branch manager hears about any failure). The invoice stays owing.
 
 Refunds go through the same port, and the invoice recomputes its `amount_paid`
 from the payment rows as it always has.
+
+### Charges made in Square itself
+
+The webhook reconciles payments the CRM started, and only those: a charge
+keyed into the Square Dashboard, taken on Point of Sale or paid through a
+Square invoice never had a row here, so its webhook is logged and dropped.
+Without anything else, the only way to answer "did this customer get
+charged?" was to sign in to Square.
+
+The **Square Payments** card on the Customer Summary asks Square instead.
+**Check Square** reads the location's payments for the period chosen (six
+months by default) and keeps the ones that are this customer's:
+
+- payments the CRM booked (matched on the Square payment id);
+- payments under their Square customer id — the one the CRM made, and any
+  other Square customer record with their email or phone number, since
+  whoever keyed the charge in may have made a fresh one in the Dashboard;
+- payments whose reference is one of their invoices;
+- payments whose receipt went to their email.
+
+Each is shown with its amount, refunds, card, where in Square it was taken
+and the receipt link, and marked **In the CRM** or **Not in the CRM**. It
+asks Square only when someone presses the button, so opening a customer
+stays quick.
+
+A branch sign-in can check its own branch's customers — that question
+should not need the Square login — but booking a charge onto an invoice is
+billing, which stays corporate's. Corporate picks an open invoice and books
+it: the amount (net of any refund), the date and the card come from Square,
+not the screen, and the Square payment id goes on the row with provider
+`square`, so a later refund in the Dashboard reconciles by webhook like any
+other. A charge already booked, not completed, or not this customer's at
+Square is refused.
+
+The lookup reads at most 2,000 of the location's payments; past that it
+says the period was cut short.
+
+**Replacing a card.** A customer whose card changed gets the same signed card
+link as a new one: **Update card** on the Customer Summary, or **Send a link
+for a new card** on the contract screen. The new card replaces the old one
+when they finish, renewing the autopay year; until then the old card stays
+on file and keeps being charged. The dialog hands back the link too, to text
+or open on the rep's phone.
 
 ### Webhooks
 

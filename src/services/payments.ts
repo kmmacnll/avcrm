@@ -28,6 +28,8 @@ export interface PaymentInput {
   failure_reason: string | null;
   /** The processor that moved the money; null for a cheque or a hand entry. */
   provider?: string | null;
+  /** When the money actually moved, if not now: a charge found at Square after the fact. */
+  processed_at?: Date;
 }
 
 /** Payments are scoped through their invoice's branch. */
@@ -112,7 +114,7 @@ export async function recordPayment(
           provider: input.provider ?? null,
           status: input.status,
           failure_reason: input.status === 'failed' ? input.failure_reason : null,
-          processed_at: input.status === 'pending' ? null : new Date(),
+          processed_at: input.status === 'pending' ? null : (input.processed_at ?? new Date()),
         })
         .returning('*');
     } catch (err) {
