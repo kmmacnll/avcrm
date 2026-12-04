@@ -19,7 +19,7 @@ import {
   voidInvoice,
 } from '../services/invoices';
 import { invoicePdf } from '../services/documents';
-import { chargeInvoice, recordPayment } from '../services/payments';
+import { chargeInvoice, chargeReadiness, recordPayment } from '../services/payments';
 import { payLinkFor } from '../services/portal';
 import { INVOICE_STATUSES, PAYMENT_METHODS } from '../types/models';
 import { asyncHandler } from '../utils/async';
@@ -206,13 +206,32 @@ invoicesRouter.post(
 );
 
 /**
+ * Whether the card on file can be charged for this invoice, and if not, why:
+ * the same rules the nightly billing run follows, so "why wasn't she
+ * charged?" has an answer on the invoice screen.
+ */
+invoicesRouter.get(
+  '/:id/charge-status',
+  requireRole('corporate', 'branch'),
+  asyncHandler(async (req, res) => {
+    const { id } = parse(idParamSchema, req.params);
+    const scope = resolveBranchScope(req, branchOf(req));
+    res.json({ data: await chargeReadiness(id, scope) });
+  }),
+);
+
+/**
  * Charges the card the customer saved. A decline is not an error here — it
  * comes back as a recorded failed payment, which is what tells the customer
  * and flags the branch manager.
+ *
+ * A branch charges its own customers' invoices — what the nightly run would
+ * have done — and the scope keeps it to them. It charges only what is owing,
+ * on the card the customer signed autopay for; refunds stay corporate's.
  */
 invoicesRouter.post(
   '/:id/charge',
-  requireCorporate,
+  requireRole('corporate', 'branch'),
   asyncHandler(async (req, res) => {
     const { id } = parse(idParamSchema, req.params);
     const scope = resolveBranchScope(req, branchOf(req));

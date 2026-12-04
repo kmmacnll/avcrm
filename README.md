@@ -306,6 +306,8 @@ this repository:
   again, since it decides whose account customers pay. Recording a payment by
   hand is corporate's, except that a branch sign-in may book an e-Transfer,
   cheque or cash it received, on its own branch's invoices, up to what is owing.
+  On those invoices a branch may also charge the card on file and book a charge
+  Square already took; refunds, voids and deletes stay corporate's.
 
 `npm run preflight` flags the same things in a `.env` before it is deployed.
 
@@ -416,7 +418,7 @@ A suspension is only lifted by corporate, never by the automatic refresh.
 | PATCH | `/customers/:id` | any | |
 | DELETE | `/customers/:id?confirm=DELETE` | any | Takes their contracts, invoices and payments too: corporate or the branch sign-in only, once anything is signed |
 | GET | `/customers/:id/square-payments?days=` | corporate, branch | What Square charged them, each marked booked here or not — see [Charges made in Square itself](#charges-made-in-square-itself) |
-| POST | `/customers/:id/square-payments/:paymentId/book` | corporate | Books one onto an invoice, with Square's amount and date |
+| POST | `/customers/:id/square-payments/:paymentId/book` | corporate, branch | Books one onto an invoice, with Square's amount and date |
 | GET | `/properties` | any | `customer_id`, `priority_flag`, `search` |
 | GET | `/properties/check-duplicate` | any | Warns before the rep signs |
 | POST | `/properties` | any | 409 with details if the address exists |
@@ -463,7 +465,8 @@ A suspension is only lifted by corporate, never by the automatic refresh.
 | POST | `/invoices/:id/payments` | corporate, branch | Books money, or records a failed charge; a branch only e-Transfer, cheque or cash received, up to what is owing |
 | GET | `/payments` | any | `status`, `method`, `invoice_id` |
 | POST | `/payments/:id/refund` | corporate | Flips the payment; the invoice recomputes |
-| POST | `/invoices/:id/charge` | corporate | Charges the card on the contract, nobody present |
+| GET | `/invoices/:id/charge-status` | corporate, branch | Whether the card on file can be charged now, and if not, why |
+| POST | `/invoices/:id/charge` | corporate, branch | Charges the card on the contract, nobody present |
 | GET | `/invoices/:id/pdf` | any | The bill, rendered and kept |
 | GET | `/card-setups` | any | `contract_id`, `customer_id`, `status` |
 | POST | `/card-setups` | any | Asks the customer for a card; returns the link |
@@ -1353,6 +1356,14 @@ same API, not a change to it. The hosted link works today on any phone.
 `POST /invoices/:id/charge` charges the card on the contract off-session. The
 billing job does the same thing unattended for every sent invoice with a card.
 
+The invoice screen's **Card on file** section offers the same charge, behind a
+confirming second click, to corporate and to the branch whose invoice it is.
+When the card cannot be charged it says why instead — no card on file, autopay
+past its signed year, a card saved under another processor, Square not
+connected — from `GET /invoices/:id/charge-status`, which applies the same
+rules as the charge and the billing job. That is usually the answer to "why
+wasn't this customer charged?".
+
 Every charge carries an idempotency key of `invoice:<id>:<amount in cents>`, so
 a retried request, a timed-out response or a re-run of the job books one charge
 and not two. Money is converted to minor units once, from the string the
@@ -1390,10 +1401,9 @@ and the receipt link, and marked **In the CRM** or **Not in the CRM**. It
 asks Square only when someone presses the button, so opening a customer
 stays quick.
 
-A branch sign-in can check its own branch's customers — that question
-should not need the Square login — but booking a charge onto an invoice is
-billing, which stays corporate's. Corporate picks an open invoice and books
-it: the amount (net of any refund), the date and the card come from Square,
+Corporate and a branch sign-in (for its own branch's customers) can check
+and book — that question should not need the Square login. Picking an open
+invoice books the charge onto it: the amount (net of any refund), the date and the card come from Square,
 not the screen, and the Square payment id goes on the row with provider
 `square`, so a later refund in the Dashboard reconciles by webhook like any
 other. A charge already booked, not completed, or not this customer's at

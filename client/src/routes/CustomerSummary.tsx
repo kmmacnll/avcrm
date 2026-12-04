@@ -108,7 +108,7 @@ export function CustomerSummary(): JSX.Element {
                 <MapPinned className="size-4" /> Addresses
               </a>
             </Button>
-            {isCorporate ? (
+            {isCorporate || isBranch ? (
               <Button asChild variant="ghost" className="justify-start">
                 <a href="#invoices">
                   <Receipt className="size-4" /> Invoice History
@@ -175,7 +175,8 @@ export function CustomerSummary(): JSX.Element {
           <SmsCard summary={data} onChanged={reload} />
         </div>
 
-        {isCorporate ? <InvoicesCard summary={data} /> : null}
+        {/* A branch sees its own customers' bills, as on its Invoices screen; raising one stays corporate's. */}
+        {isCorporate || isBranch ? <InvoicesCard summary={data} canCreate={isCorporate} /> : null}
 
         {isCorporate || isBranch ? <SquarePaymentsCard customerId={customer.id} /> : null}
 
@@ -625,7 +626,7 @@ const today = (): string => new Date().toLocaleDateString('en-CA');
 const inDays = (days: number): string => new Date(Date.now() + days * 86_400_000).toLocaleDateString('en-CA');
 
 /** Every bill this customer has had, on any contract, active or ended. */
-function InvoicesCard({ summary }: { summary: Summary }): JSX.Element {
+function InvoicesCard({ summary, canCreate }: { summary: Summary; canCreate: boolean }): JSX.Element {
   const navigate = useNavigate();
   const customerId = summary.customer.id;
   const invoices = useQuery(() => api.list<Invoice>('/invoices', { customer_id: customerId, page_size: 100 }), [customerId]);
@@ -649,9 +650,11 @@ function InvoicesCard({ summary }: { summary: Summary }): JSX.Element {
             </p>
           ) : null}
         </div>
-        <Button size="sm" variant="secondary" disabled={!contracts.length} onClick={() => setCreating(true)}>
-          <Plus className="size-3.5" /> New Invoice
-        </Button>
+        {canCreate ? (
+          <Button size="sm" variant="secondary" disabled={!contracts.length} onClick={() => setCreating(true)}>
+            <Plus className="size-3.5" /> New Invoice
+          </Button>
+        ) : null}
       </CardHeader>
       <CardContent>
         {invoices.error ? <ErrorNotice message={invoices.error} /> : null}

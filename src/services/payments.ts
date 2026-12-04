@@ -317,9 +317,136 @@ interface ChargeableRow {
   address_line1: string;
   payment_method_token: string | null;
   payment_method_provider: string | null;
-  autopay_expires_on: string | null;
+  payment_method_last4: string | null;
+  payment_method_brand: string | null;
+  autopay_expires_on: string | Date | null;
   square_customer_id: string | null;
   customer_name: string;
+}
+
+type ChargeGateway = Awaited<ReturnType<typeof activeGateway>>;
+
+async function chargeableRow(
+  invoiceId: string,
+  scope: BranchScope,
+  db: Knex,
+): Promise<ChargeableRow> {
+  const row = (await applyBranchScope(
+    db('invoices')
+      .join('contracts', 'contracts.id', 'invoices.contract_id')
+      .join('customers', 'customers.id', 'invoices.customer_id')
+      .join('properties', 'properties.id', 'contracts.property_id'),
+    'invoices.branch_id',
+    scope,
+  )
+    .andWhere('invoices.id', invoiceId)
+    .first([
+      'invoices.id as invoice_id',
+      'invoices.status as invoice_status',
+      'invoices.amount_due',
+      'invoices.amount_paid',
+      'invoices.branch_id',
+      'properties.address_line1',
+      'contracts.payment_method_token',
+      'contracts.payment_method_provider',
+      'contracts.payment_method_last4',
+      'contracts.payment_method_brand',
+      'contracts.autopay_expires_on',
+      'customers.square_customer_id',
+      db.raw("customers.first_name || ' ' || customers.last_name as customer_name"),
+    ])) as ChargeableRow | undefined;
+
+  if (!row) {
+    throw notFound('Invoice not found');
+  }
+  return row;
+}
+
+function isoDate(value: string | Date | null): string | null {
+  if (!value) return null;
+  return value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
+}
+
+/**
+ * Why the card on file cannot be charged for this invoice, or null when it
+ * can. The same rules the nightly billing run follows, so the invoice screen
+ * can say why a customer was not charged rather than leave it a mystery.
+ */
+function chargeBlocker(
+  row: ChargeableRow,
+  gateway: ChargeGateway,
+): { kind: 'conflict' | 'bad_request'; message: string } | null {
+  if (!gateway.canCharge) {
+    return {
+      kind: 'bad_request',
+      message: 'No payment processor is connected, so nothing can be charged automatically',
+    };
+  }
+  if (!PAYABLE_STATUSES.includes(row.invoice_status)) {
+    return {
+      kind: 'conflict',
+      message:
+        row.invoice_status === 'draft'
+          ? 'Send this invoice before charging it'
+          : `This invoice is ${row.invoice_status}, so it cannot be charged`,
+    };
+  }
+  const processorCustomerId = gateway.customerColumn ? row[gateway.customerColumn] : null;
+  if (!row.payment_method_token || !processorCustomerId) {
+    return {
+      kind: 'bad_request',
+      message: 'There is no card on file for this contract',
+    };
+  }
+  // The customer signed for a year of automatic charges, not for ever.
+  // Contracts carded before signed authorizations existed have no date.
+  const autopayEnds = isoDate(row.autopay_expires_on);
+  if (autopayEnds && autopayEnds < new Date().toISOString().slice(0, 10)) {
+    return {
+      kind: 'bad_request',
+      message:
+        `The customer's autopay authorization ended on ${autopayEnds}. ` +
+        'Ask them to add their card again, which renews it for another year.',
+    };
+  }
+  if (row.payment_method_provider && row.payment_method_provider !== gateway.name) {
+    return {
+      kind: 'bad_request',
+      message:
+        `The card on file was saved with ${row.payment_method_provider}, and payments now go ` +
+        `through ${gateway.name}. Ask the customer to add their card again.`,
+    };
+  }
+  if (Number(row.amount_due) - Number(row.amount_paid) <= 0) {
+    return { kind: 'conflict', message: 'This invoice is already settled' };
+  }
+  return null;
+}
+
+export interface ChargeReadiness {
+  can_charge: boolean;
+  /** Why not, in words the office can act on; null when it can be charged. */
+  reason: string | null;
+  card: { brand: string | null; last4: string } | null;
+  outstanding: string;
+  autopay_expires_on: string | null;
+}
+
+/** Whether the card on file can be charged for this invoice now, and if not, why. */
+export async function chargeReadiness(
+  invoiceId: string,
+  scope: BranchScope,
+  db: Knex = defaultDb,
+): Promise<ChargeReadiness> {
+  const [row, gateway] = await Promise.all([chargeableRow(invoiceId, scope, db), activeGateway(db)]);
+  const blocker = chargeBlocker(row, gateway);
+  return {
+    can_charge: !blocker,
+    reason: blocker?.message ?? null,
+    card: row.payment_method_last4 ? { brand: row.payment_method_brand, last4: row.payment_method_last4 } : null,
+    outstanding: Math.max(0, Number(row.amount_due) - Number(row.amount_paid)).toFixed(2),
+    autopay_expires_on: isoDate(row.autopay_expires_on),
+  };
 }
 
 /**
@@ -343,67 +470,19 @@ export async function chargeInvoice(
     );
   }
 
-  const row = (await applyBranchScope(
-    db('invoices')
-      .join('contracts', 'contracts.id', 'invoices.contract_id')
-      .join('customers', 'customers.id', 'invoices.customer_id')
-      .join('properties', 'properties.id', 'contracts.property_id'),
-    'invoices.branch_id',
-    scope,
-  )
-    .andWhere('invoices.id', invoiceId)
-    .first([
-      'invoices.id as invoice_id',
-      'invoices.status as invoice_status',
-      'invoices.amount_due',
-      'invoices.amount_paid',
-      'invoices.branch_id',
-      'properties.address_line1',
-      'contracts.payment_method_token',
-      'contracts.payment_method_provider',
-      'contracts.autopay_expires_on',
-      'customers.square_customer_id',
-      db.raw("customers.first_name || ' ' || customers.last_name as customer_name"),
-    ])) as ChargeableRow | undefined;
-
-  if (!row) {
-    throw notFound('Invoice not found');
+  const row = await chargeableRow(invoiceId, scope, db);
+  const blocker = chargeBlocker(row, gateway);
+  if (blocker) {
+    throw blocker.kind === 'conflict' ? conflict(blocker.message) : badRequest(blocker.message);
   }
-  if (!PAYABLE_STATUSES.includes(row.invoice_status)) {
-    throw conflict(
-      row.invoice_status === 'draft'
-        ? 'Send this invoice before charging it'
-        : `This invoice is ${row.invoice_status}, so it cannot be charged`,
-    );
-  }
-  const processorCustomerId = gateway.customerColumn ? row[gateway.customerColumn] : null;
-  if (!row.payment_method_token || !processorCustomerId) {
-    throw badRequest('There is no card on file for this contract');
-  }
-  // The customer signed for a year of automatic charges, not for ever.
-  // Contracts carded before signed authorizations existed have no date.
-  if (row.autopay_expires_on && row.autopay_expires_on < new Date().toISOString().slice(0, 10)) {
-    throw badRequest(
-      `The customer's autopay authorization ended on ${row.autopay_expires_on}. ` +
-        'Ask them to add their card again, which renews it for another year.',
-    );
-  }
-  if (row.payment_method_provider && row.payment_method_provider !== gateway.name) {
-    throw badRequest(
-      `The card on file was saved with ${row.payment_method_provider}, and payments now go ` +
-        `through ${gateway.name}. Ask the customer to add their card again.`,
-    );
-  }
-
+  const processorCustomerId = (gateway.customerColumn ? row[gateway.customerColumn] : null) as string;
+  const paymentMethod = row.payment_method_token as string;
   const outstanding = Number(row.amount_due) - Number(row.amount_paid);
-  if (outstanding <= 0) {
-    throw conflict('This invoice is already settled');
-  }
 
   const amountMinor = toMinorUnits(outstanding);
   const result = await gateway.charge({
     processor_customer_id: processorCustomerId,
-    payment_method: row.payment_method_token,
+    payment_method: paymentMethod,
     amount_minor: amountMinor,
     description: `Snow clearing — ${row.address_line1}`,
     // Keyed on the invoice and what it owed: retrying the same charge is a

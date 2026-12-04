@@ -14,7 +14,7 @@ import { Field, FieldList, Loading, ErrorNotice } from '@/components/Misc';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Mail } from 'lucide-react';
+import { CreditCard, Mail } from 'lucide-react';
 import { useAuth } from '@/auth/AuthContext';
 import { useQuery } from '@/lib/useQuery';
 import { useSubmit } from '@/lib/useSubmit';
@@ -100,6 +100,10 @@ export function InvoiceDetail(): JSX.Element {
 
       {invoice.status !== 'void' ? (
         <EmailInvoice invoice={invoice} customer={customer} onSent={reload} />
+      ) : null}
+
+      {(isCorporate || isBranch) && (invoice.status === 'sent' || invoice.status === 'overdue') && owing > 0 ? (
+        <ChargeCard invoice={invoice} onCharged={reload} />
       ) : null}
 
       {invoice.status === 'sent' || invoice.status === 'overdue' ? <PayLink invoiceId={id} /> : null}
@@ -323,6 +327,90 @@ function PayLink({ invoiceId }: { invoiceId: string }): JSX.Element {
         </>
       )}
       {note ? <p className="mt-2 text-xs text-muted-foreground" aria-live="polite">{note}</p> : null}
+    </Section>
+  );
+}
+
+interface ChargeReadiness {
+  can_charge: boolean;
+  reason: string | null;
+  card: { brand: string | null; last4: string } | null;
+  outstanding: string;
+  autopay_expires_on: string | null;
+}
+
+/**
+ * The card the customer saved, and charging it now: what the nightly billing
+ * run would do, on demand. When it cannot be charged this says why — no card,
+ * autopay ended, a card saved elsewhere — which is usually the answer to "why
+ * wasn't this customer charged?". Takes two clicks, because it moves money.
+ */
+function ChargeCard({ invoice, onCharged }: { invoice: Invoice; onCharged: () => void }): JSX.Element {
+  // Keyed on what has been paid, so it asks again after a charge or a payment.
+  const status = useQuery(
+    () => api.get<ChargeReadiness>(`/invoices/${invoice.id}/charge-status`),
+    [invoice.id, invoice.amount_paid],
+  );
+  const [confirming, setConfirming] = React.useState(false);
+  const { run, pending, error } = useSubmit(() => {
+    setConfirming(false);
+    onCharged();
+  });
+
+  const ready = status.data;
+  const card = ready?.card ? `${ready.card.brand ?? 'card'} ••${ready.card.last4}` : null;
+
+  return (
+    <Section title="Card on file" className="mb-4">
+      {status.error ? <ErrorNotice message={status.error} /> : null}
+      {!ready ? (
+        status.loading ? <Loading /> : null
+      ) : ready.can_charge ? (
+        <div className="flex flex-col gap-3 text-sm">
+          <p className="text-muted-foreground">
+            {card} can be charged {money(ready.outstanding)} now
+            {ready.autopay_expires_on ? ` (autopay signed until ${date(ready.autopay_expires_on)})` : ''}. The
+            nightly billing run does this on its own; this is for when it should happen right away.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {confirming ? (
+              <>
+                <Button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => run(() => api.post(`/invoices/${invoice.id}/charge`))}
+                >
+                  <CreditCard className="size-4" /> {pending ? 'Charging…' : `Yes, charge ${money(ready.outstanding)}`}
+                </Button>
+                <Button type="button" variant="secondary" disabled={pending} onClick={() => setConfirming(false)}>
+                  Cancel
+                </Button>
+              </>
+            ) : (
+              <Button type="button" onClick={() => setConfirming(true)}>
+                <CreditCard className="size-4" /> Charge {card} {money(ready.outstanding)}
+              </Button>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            A declined card shows under Payments, and the customer is emailed about it.
+          </p>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1.5 text-sm">
+          <p>
+            <strong>Not charged automatically:</strong> {ready.reason}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {card ? `Card on file: ${card}. ` : ''}A new card is asked for from the{' '}
+            <Link className="text-primary hover:underline" to={`/contracts/${invoice.contract_id}`}>
+              contract
+            </Link>{' '}
+            or the customer’s page; or send them the pay link below to pay this one bill.
+          </p>
+        </div>
+      )}
+      {error ? <ErrorNotice message={error} /> : null}
     </Section>
   );
 }
