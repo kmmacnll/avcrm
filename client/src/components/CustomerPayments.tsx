@@ -71,7 +71,8 @@ const invoiceLabel = (i: OpenInvoice): string =>
  * stays quick and Square is not asked about every customer anyone looks at.
  */
 export function SquarePaymentsCard({ customerId }: { customerId: string }): JSX.Element {
-  const { isCorporate } = useAuth();
+  // A branch books its own customers' charges as corporate does.
+  const { isCorporate, isBranch } = useAuth();
   const [days, setDays] = React.useState(180);
   const [activity, setActivity] = React.useState<SquareActivity | null>(null);
   const [loading, setLoading] = React.useState(false);
@@ -169,17 +170,17 @@ export function SquarePaymentsCard({ customerId }: { customerId: string }): JSX.
                     payment={p}
                     customerId={customerId}
                     openInvoices={activity.open_invoices}
-                    canBook={isCorporate}
+                    canBook={isCorporate || isBranch}
                     onBooked={() => check()}
                   />
                 ))}
               </ul>
             )}
 
-            {notBooked.length && !isCorporate ? (
+            {notBooked.length ? (
               <p className="text-xs text-muted-foreground">
-                A charge marked “Not in the CRM” was taken in Square but hasn’t been put against an invoice here yet. The
-                office can book it from this page.
+                A charge marked “Not in the CRM” was taken in Square but hasn’t been put against an invoice here yet.
+                Booking it uses Square’s amount and date.
               </p>
             ) : null}
           </>
@@ -202,7 +203,7 @@ function SquarePaymentRow({
   canBook: boolean;
   onBooked: () => void;
 }): JSX.Element {
-  const { isCorporate } = useAuth();
+  const { isCorporate, isBranch } = useAuth();
   const [invoiceId, setInvoiceId] = React.useState(openInvoices[0]?.id ?? '');
   const { run, pending, error } = useSubmit(onBooked);
   const refunded = Number(p.refunded) > 0;
@@ -228,7 +229,7 @@ function SquarePaymentRow({
         <div className="flex flex-wrap items-center gap-2">
           <StatusPill status={p.status} />
           {p.booked ? (
-            isCorporate ? (
+            isCorporate || isBranch ? (
               <Link className="text-xs text-primary hover:underline" to={`/invoices/${p.booked.invoice_id}`}>
                 In the CRM · invoice #{p.booked.invoice_id.slice(0, 8).toUpperCase()}
               </Link>

@@ -62,13 +62,13 @@ describe('Square payments on the customer page', () => {
     });
   }
 
-  async function sentInvoice(contractId: string, amount = 149.5) {
+  async function sentInvoice(contractId: string, amount = 149.5, month = '01') {
     const created = await call(server, 'POST', '/invoices', {
       token: corporate,
       body: {
         contract_id: contractId,
-        billing_period_start: '2027-01-01',
-        billing_period_end: '2027-01-31',
+        billing_period_start: `2027-${month}-01`,
+        billing_period_end: `2027-${month}-28`,
         amount_due: amount,
         due_date: '2027-01-15',
       },
@@ -226,11 +226,24 @@ describe('Square payments on the customer page', () => {
     assert.equal(ok.body.data.amount_paid, '75.00', 'what she actually paid, after the refund');
   });
 
-  it('lets a branch check its own customers, but leaves booking to corporate', async () => {
+  it('lets a branch check and book its own customers’ charges, and nobody else’s', async () => {
     const contract = await janice();
     const invoiceId = await sentInvoice(contract.contract_id);
     square.customers.push({ id: 'SQCUS_J', email_address: 'janice@example.test' });
     const dashboard = square.addPayment({ amount: 14950, customer_id: 'SQCUS_J' });
+
+    const regina = await branchToken('Regina');
+    const elsewhere = await call(server, 'GET', `/customers/${contract.customer_id}/square-payments`, { token: regina });
+    assert.equal(elsewhere.status, 404, 'another branch’s customer');
+    const elsewhereBook = await call(server, 'POST', `/customers/${contract.customer_id}/square-payments/${dashboard.id}/book`, {
+      token: regina,
+      body: { invoice_id: invoiceId },
+    });
+    assert.equal(elsewhereBook.status, 404, 'nor book onto them');
+
+    const operator = await login(server, world.emails.operator);
+    const crew = await call(server, 'GET', `/customers/${contract.customer_id}/square-payments`, { token: operator });
+    assert.equal(crew.status, 403, 'crews have no business with payments');
 
     const kingston = await branchToken('Kingston');
     const seen = await call(server, 'GET', `/customers/${contract.customer_id}/square-payments`, { token: kingston });
@@ -241,15 +254,58 @@ describe('Square payments on the customer page', () => {
       token: kingston,
       body: { invoice_id: invoiceId },
     });
-    assert.equal(booking.status, 403);
+    assert.equal(booking.status, 201, JSON.stringify(booking.body));
+    assert.equal(booking.body.data.status, 'paid');
+    const audit = await db('audit_log').where({ action: 'payment.recorded' }).orderBy('created_at', 'desc').first();
+    assert.ok(audit?.user_id, 'the books show which sign-in booked it');
+  });
 
+  it('says why an invoice was not charged, and lets a branch charge its own', async () => {
+    const contract = await janice();
+    const invoiceId = await sentInvoice(contract.contract_id, 149.5);
+    const kingston = await branchToken('Kingston');
+
+    // No card yet: the nightly run skips it, and now the screen says why.
+    const noCard = await call(server, 'GET', `/invoices/${invoiceId}/charge-status`, { token: kingston });
+    assert.equal(noCard.status, 200, JSON.stringify(noCard.body));
+    assert.equal(noCard.body.data.can_charge, false);
+    assert.match(noCard.body.data.reason, /no card on file/);
+    const refused = await call(server, 'POST', `/invoices/${invoiceId}/charge`, { token: kingston });
+    assert.equal(refused.status, 400);
+
+    await cardOnFile(contract.contract_id, kingston);
+    const ready = await call(server, 'GET', `/invoices/${invoiceId}/charge-status`, { token: kingston });
+    assert.equal(ready.body.data.can_charge, true, JSON.stringify(ready.body));
+    assert.equal(ready.body.data.reason, null);
+    assert.equal(ready.body.data.outstanding, '149.50');
+    assert.deepEqual(ready.body.data.card, { brand: 'visa', last4: '1111' });
+
+    // Another branch can neither see nor charge it.
     const regina = await branchToken('Regina');
-    const elsewhere = await call(server, 'GET', `/customers/${contract.customer_id}/square-payments`, { token: regina });
-    assert.equal(elsewhere.status, 404, 'another branch’s customer');
-
+    assert.equal((await call(server, 'GET', `/invoices/${invoiceId}/charge-status`, { token: regina })).status, 404);
+    assert.equal((await call(server, 'POST', `/invoices/${invoiceId}/charge`, { token: regina })).status, 404);
     const operator = await login(server, world.emails.operator);
-    const crew = await call(server, 'GET', `/customers/${contract.customer_id}/square-payments`, { token: operator });
-    assert.equal(crew.status, 403, 'crews have no business with payments');
+    assert.equal((await call(server, 'POST', `/invoices/${invoiceId}/charge`, { token: operator })).status, 403);
+
+    const charged = await call(server, 'POST', `/invoices/${invoiceId}/charge`, { token: kingston });
+    assert.equal(charged.status, 200, JSON.stringify(charged.body));
+    assert.equal(charged.body.data.status, 'paid');
+    assert.equal(
+      square.requests.filter((r) => r.method === 'POST' && r.path === '/v2/payments').length,
+      1,
+      'one charge at Square',
+    );
+
+    const settled = await call(server, 'GET', `/invoices/${invoiceId}/charge-status`, { token: kingston });
+    assert.equal(settled.body.data.can_charge, false);
+    assert.equal(settled.body.data.outstanding, '0.00');
+
+    // And autopay past its year is named, not silently skipped.
+    const second = await sentInvoice(contract.contract_id, 80, '02');
+    await db('contracts').where({ id: contract.contract_id }).update({ autopay_expires_on: '2025-01-01' });
+    const lapsed = await call(server, 'GET', `/invoices/${second}/charge-status`, { token: kingston });
+    assert.equal(lapsed.body.data.can_charge, false);
+    assert.match(lapsed.body.data.reason, /autopay authorization ended on 2025-01-01/);
   });
 
   it('lets a branch send a customer a link to replace the card already on file', async () => {

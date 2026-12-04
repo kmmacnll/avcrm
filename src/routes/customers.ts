@@ -3,7 +3,6 @@ import { deleteCustomer } from '../services/deletion';
 import { z } from 'zod';
 import {
   requireAuth,
-  requireCorporate,
   requireRole,
   resolveActor,
   resolveBranchScope,
@@ -379,9 +378,9 @@ const squareDaysSchema = z.object({
 
 /**
  * What Square says this customer was charged, each marked booked here or not.
- * A branch can see its own customers' — "did Janice get charged?" should not
- * need the Square login — but booking one onto an invoice is billing, which
- * stays corporate's, as it is on the Invoices screen.
+ * A branch can see and book its own customers' — "did Janice get charged?"
+ * should not need the Square login, or a call to the office. Booking takes
+ * the amount and date from Square, so it can only record money that moved.
  */
 customersRouter.get(
   '/:id/square-payments',
@@ -402,7 +401,7 @@ const bookSquareBodySchema = z.object({ invoice_id: z.string().uuid('invoice_id 
 
 customersRouter.post(
   '/:id/square-payments/:paymentId/book',
-  requireCorporate,
+  requireRole('corporate', 'branch'),
   asyncHandler(async (req, res) => {
     const { id, paymentId } = parse(bookSquareParamsSchema, req.params);
     const { invoice_id } = parse(bookSquareBodySchema, req.body);
