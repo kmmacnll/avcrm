@@ -81,6 +81,29 @@ interface SquarePayment {
   card_details?: { card?: { card_brand?: string; last_4?: string } };
 }
 
+interface SquareMoney {
+  amount?: number;
+  currency?: string;
+}
+
+/** The parts of Square's Payment object the payment lookup reads. */
+export interface SquarePaymentRecord {
+  id: string;
+  status: string;
+  created_at?: string;
+  amount_money?: SquareMoney;
+  refunded_money?: SquareMoney;
+  source_type?: string;
+  card_details?: { card?: { card_brand?: string; last_4?: string }; entry_method?: string };
+  customer_id?: string;
+  reference_id?: string;
+  buyer_email_address?: string;
+  note?: string;
+  receipt_url?: string;
+  location_id?: string;
+  application_details?: { square_product?: string };
+}
+
 /**
  * Square caps idempotency keys at 45 characters, and ours carry a uuid plus
  * context. A digest keeps them unique and short while staying deterministic,
@@ -331,6 +354,71 @@ export class SquareGateway implements PaymentGateway {
       throw this.failure(reply, 'refund the payment');
     }
     return refund.id;
+  }
+
+  /**
+   * Payments at our location, newest first, from `beginTime` on — one page.
+   * Square's list has no filter by customer, so the caller pages through and
+   * matches; see squareActivity.ts.
+   */
+  async listPayments(input: { begin_time: string; cursor?: string | null }): Promise<{
+    payments: SquarePaymentRecord[];
+    cursor: string | null;
+  }> {
+    const params = new URLSearchParams({
+      begin_time: input.begin_time,
+      sort_order: 'DESC',
+      limit: '100',
+    });
+    if (this.locationId) params.set('location_id', this.locationId);
+    if (input.cursor) params.set('cursor', input.cursor);
+
+    const reply = await this.request('GET', `/v2/payments?${params.toString()}`);
+    if (reply.status >= 400) {
+      throw this.failure(reply, 'list its payments');
+    }
+    return {
+      payments: (reply.body.payments as SquarePaymentRecord[] | undefined) ?? [],
+      cursor: typeof reply.body.cursor === 'string' && reply.body.cursor ? reply.body.cursor : null,
+    };
+  }
+
+  /** One payment, as Square has it now. Null when Square does not know the id. */
+  async getPayment(paymentId: string): Promise<SquarePaymentRecord | null> {
+    const reply = await this.request('GET', `/v2/payments/${encodeURIComponent(paymentId)}`);
+    if (reply.status === 404) return null;
+    const payment = reply.body.payment as SquarePaymentRecord | undefined;
+    if (reply.status >= 400 || !payment?.id) {
+      throw this.failure(reply, 'find that payment');
+    }
+    return payment;
+  }
+
+  /**
+   * Square customer records with this email or phone number. Someone keying a
+   * charge into the Square Dashboard may have made a new customer there rather
+   * than using the one this CRM made, so the stored id alone can miss it.
+   */
+  async findCustomerIds(input: { email: string | null; phone: string | null }): Promise<string[]> {
+    const filters: Record<string, unknown>[] = [];
+    if (input.email) filters.push({ email_address: { exact: input.email } });
+    const digits = (input.phone ?? '').replace(/\D/g, '').slice(-10);
+    if (digits.length === 10) filters.push({ phone_number: { fuzzy: digits } });
+
+    const ids = new Set<string>();
+    for (const filter of filters) {
+      const reply = await this.request('POST', '/v2/customers/search', {
+        limit: 100,
+        query: { filter },
+      });
+      if (reply.status >= 400) {
+        throw this.failure(reply, 'search its customers');
+      }
+      for (const customer of (reply.body.customers as { id?: string }[] | undefined) ?? []) {
+        if (customer.id) ids.add(customer.id);
+      }
+    }
+    return [...ids];
   }
 
   /**
