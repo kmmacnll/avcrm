@@ -1,5 +1,6 @@
 import { Link, useParams, useNavigate } from 'react-router-dom';
-import { FileText } from 'lucide-react';
+import * as React from 'react';
+import { CreditCard, FileText } from 'lucide-react';
 import type {
   CardSetup,
   ChecklistRequirement,
@@ -10,6 +11,7 @@ import type {
   Property,
   WorkOrder,
 } from '../../../src/types/models';
+import { CARD_PAYMENT_TYPES, PAYMENT_TYPE_LABELS, type PaymentType } from '../../../src/types/serviceAgreement';
 import { ConfirmDelete } from '@/components/ConfirmDelete';
 import { PageHeader } from '@/components/PageHeader';
 import { Section } from '@/components/Section';
@@ -17,6 +19,7 @@ import { DataTable } from '@/components/DataTable';
 import { StatusPill } from '@/components/StatusPill';
 import { FileImage } from '@/components/FileWidgets';
 import { Field, FieldList, Loading, ErrorNotice } from '@/components/Misc';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/auth/AuthContext';
 import { openFile } from '@/lib/upload';
@@ -27,13 +30,16 @@ import { date, money, stamp } from '@/lib/format';
 
 interface ContractDetailModel extends Contract {
   checklist: ContractChecklistItem[];
+  payment_type: PaymentType | null;
 }
 
 const EMPTY_PAGE = { data: [] as Invoice[], meta: { page: 1, page_size: 0, total: 0, total_pages: 0 } };
 
 export function ContractDetail(): JSX.Element {
   const { id = '' } = useParams();
-  const { isCorporate } = useAuth();
+  const { isCorporate, isBranch } = useAuth();
+  // A branch sees and charges its own customers' bills, as on its Invoices screen.
+  const seesBilling = isCorporate || isBranch;
   const navigate = useNavigate();
 
   const { data, loading, error, reload } = useQuery(async () => {
@@ -44,10 +50,10 @@ export function ContractDetail(): JSX.Element {
       api.get<ChecklistRequirement[]>('/checklist-requirements'),
       api.list<WorkOrder>('/work-orders', { contract_id: id, page_size: 50 }),
       api.list<CardSetup>('/card-setups', { contract_id: id, page_size: 20 }),
-      isCorporate ? api.list<Invoice>('/invoices', { contract_id: id, page_size: 50 }) : Promise.resolve(EMPTY_PAGE),
+      seesBilling ? api.list<Invoice>('/invoices', { contract_id: id, page_size: 50 }) : Promise.resolve(EMPTY_PAGE),
     ]);
     return { contract, property, customer, requirements, visits, cards, invoices };
-  }, [id, isCorporate]);
+  }, [id, seesBilling]);
 
   const { run, pending, error: actionError } = useSubmit(reload);
 
@@ -152,7 +158,15 @@ export function ContractDetail(): JSX.Element {
         )}
       </Section>
 
-      <CardSection id={id} contract={contract} setups={cards.data} isActive={isActive} run={run} pending={pending} />
+      <CardSection
+        id={id}
+        contract={contract}
+        setups={cards.data}
+        isActive={isActive}
+        run={run}
+        pending={pending}
+        showsInvoices={seesBilling}
+      />
 
       <Section title="Signature checklist" className="mb-4">
         <DataTable
@@ -210,12 +224,16 @@ export function ContractDetail(): JSX.Element {
         />
       </Section>
 
-      {isCorporate ? (
+      {seesBilling ? (
         <Section title="Invoices">
           <DataTable
             rowKey={(row) => row.id}
             rows={invoices.data}
-            emptyMessage="Nothing billed against this contract yet."
+            emptyMessage={
+              isCorporate
+                ? 'Nothing billed against this contract yet.'
+                : 'Nothing billed against this contract yet, so there is nothing to charge. The office raises invoices.'
+            }
             columns={[
               {
                 header: 'Period',
@@ -228,6 +246,14 @@ export function ContractDetail(): JSX.Element {
               { header: 'Due', numeric: true, cell: (row) => money(row.amount_due) },
               { header: 'Paid', numeric: true, cell: (row) => money(row.amount_paid) },
               { header: 'Status', cell: (row) => <StatusPill status={row.status} /> },
+              {
+                header: '',
+                cell: (row) =>
+                  (row.status === 'sent' || row.status === 'overdue') &&
+                  Number(row.amount_due) > Number(row.amount_paid) ? (
+                    <ChargeInvoiceButton invoice={row} hasCard={!!contract.payment_method_last4} onDone={reload} />
+                  ) : null,
+              },
             ]}
           />
         </Section>
@@ -251,6 +277,7 @@ function CardSection({
   isActive,
   run,
   pending,
+  showsInvoices,
 }: {
   id: string;
   contract: ContractDetailModel;
@@ -258,6 +285,7 @@ function CardSection({
   isActive: boolean;
   run: (action: () => Promise<unknown>) => void;
   pending: boolean;
+  showsInvoices: boolean;
 }): JSX.Element {
   const open = setups.find((s) => s.status === 'sent');
   const autopayLapsed =
@@ -273,7 +301,9 @@ function CardSection({
           <Field label="Billing">
             {autopayLapsed
               ? `Autopay ended ${date(contract.autopay_expires_on)} — ask for the card again to renew it.`
-              : 'Charged automatically when an invoice is sent.'}
+              : showsInvoices
+                ? 'Charged automatically each night when an invoice is sent. To charge it now, press Charge card on an unpaid invoice under Invoices below.'
+                : 'Charged automatically when an invoice is sent.'}
           </Field>
           {contract.autopay_signed_at ? (
             <>
@@ -291,6 +321,16 @@ function CardSection({
           ask for a number or a CVV.
         </p>
       )}
+
+      {contract.payment_method_last4 &&
+      !autopayLapsed &&
+      contract.payment_type &&
+      !(CARD_PAYMENT_TYPES as readonly string[]).includes(contract.payment_type) ? (
+        <p className="mt-3 max-w-[70ch] rounded-lg bg-accent/40 px-3 py-2 text-xs text-secondary-foreground">
+          The agreement says {PAYMENT_TYPE_LABELS[contract.payment_type]}, but the customer has since saved this card and
+          signed autopay, so their invoices are charged to the card.
+        </p>
+      ) : null}
 
       {contract.autopay_signed_at && contract.autopay_signature_url ? (
         <div className="mt-4">
@@ -339,7 +379,8 @@ function CardSection({
             rows={setups}
             columns={[
               { header: 'Requested', cell: (row) => stamp(row.created_at) },
-              { header: 'Status', cell: (row) => <StatusPill status={row.status} /> },
+              // The link's state, not a payment's: "Completed" read as "paid".
+              { header: 'Card link', cell: (row) => <Badge variant={SETUP_TONE[row.status] ?? 'neutral'}>{SETUP_LABEL[row.status] ?? row.status}</Badge> },
               {
                 header: 'Card',
                 cell: (row) =>
@@ -381,5 +422,65 @@ function CardSection({
         </div>
       ) : null}
     </Section>
+  );
+}
+
+const SETUP_LABEL: Record<string, string> = {
+  completed: 'Card saved',
+  sent: 'Waiting for customer',
+  expired: 'Link expired',
+};
+const SETUP_TONE: Record<string, 'good' | 'warning' | 'neutral'> = {
+  completed: 'good',
+  sent: 'warning',
+  expired: 'neutral',
+};
+
+/**
+ * Charges the card on file for one unpaid invoice, from the contract — where
+ * the card is — rather than making someone find the invoice first. Two clicks,
+ * because it moves money; a refusal says why (no card, autopay ended...).
+ */
+function ChargeInvoiceButton({
+  invoice,
+  hasCard,
+  onDone,
+}: {
+  invoice: Invoice;
+  hasCard: boolean;
+  onDone: () => void;
+}): JSX.Element {
+  const [confirming, setConfirming] = React.useState(false);
+  const { run, pending, error } = useSubmit(() => {
+    setConfirming(false);
+    onDone();
+  });
+  const owing = (Number(invoice.amount_due) - Number(invoice.amount_paid)).toFixed(2);
+
+  if (!hasCard) {
+    return (
+      <Link className="text-xs text-primary hover:underline" to={`/invoices/${invoice.id}`}>
+        No card — open to send the pay link
+      </Link>
+    );
+  }
+  return (
+    <div className="flex flex-col items-end gap-1">
+      {confirming ? (
+        <div className="flex gap-1.5">
+          <Button type="button" size="sm" disabled={pending} onClick={() => run(() => api.post(`/invoices/${invoice.id}/charge`))}>
+            {pending ? 'Charging…' : `Yes, charge ${money(owing)}`}
+          </Button>
+          <Button type="button" size="sm" variant="secondary" disabled={pending} onClick={() => setConfirming(false)}>
+            Cancel
+          </Button>
+        </div>
+      ) : (
+        <Button type="button" size="sm" onClick={() => setConfirming(true)}>
+          <CreditCard className="size-3.5" /> Charge card
+        </Button>
+      )}
+      {error ? <span className="max-w-[280px] text-right text-xs text-serious">{error}</span> : null}
+    </div>
   );
 }
