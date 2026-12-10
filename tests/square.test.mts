@@ -421,6 +421,40 @@ describe('Square', () => {
       assert.equal(refused.status, 400);
       assert.match(refused.body.error.message, /autopay authorization ended/);
     });
+
+    it('charges the new card after the old one declined on the same invoice', async () => {
+      const { token, contract } = await askForCard();
+      await call(server, 'POST', `/portal/cards/${token}`, {
+        body: { source_id: OK_NONCE, signer_name: 'Harold Bell', signature_png: SIGNATURE },
+      });
+      // The card that was saved first has since been cancelled by the bank.
+      await db('contracts').where({ id: contract.contract_id }).update({ payment_method_token: DECLINED_NONCE });
+
+      const invoice = await sentInvoice(contract.contract_id);
+      const declined = await call(server, 'POST', `/invoices/${invoice.id}/charge`, { token: corporate });
+      assert.equal(declined.status, 200);
+      assert.equal(declined.body.data.status, 'sent', 'a decline leaves the invoice owing');
+
+      // The customer saves a new card from a fresh link.
+      const asked = await call(server, 'POST', '/card-setups', {
+        token: corporate,
+        body: { contract_id: contract.contract_id },
+      });
+      const fresh = new URL(asked.body.data.url).pathname.split('/').pop() ?? '';
+      const saved = await call(server, 'POST', `/portal/cards/${fresh}`, {
+        body: { source_id: OK_NONCE, signer_name: 'Harold Bell', signature_png: SIGNATURE },
+      });
+      assert.equal(saved.status, 200);
+
+      // Same invoice, same amount, different card: Square must see a new
+      // charge, not a replay of the declined one under a reused key.
+      const charged = await call(server, 'POST', `/invoices/${invoice.id}/charge`, { token: corporate });
+      assert.equal(charged.status, 200, JSON.stringify(charged.body));
+      assert.equal(charged.body.data.status, 'paid');
+      const attempts = square.requests.filter((r) => r.path === '/v2/payments' && r.body.reference_id === invoice.id);
+      assert.equal(attempts.length, 2);
+      assert.notEqual(attempts[0]?.body.idempotency_key, attempts[1]?.body.idempotency_key);
+    });
   });
 
   describe('after the money is in', () => {

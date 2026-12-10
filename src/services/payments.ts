@@ -485,10 +485,12 @@ export async function chargeInvoice(
     payment_method: paymentMethod,
     amount_minor: amountMinor,
     description: `Snow clearing — ${row.address_line1}`,
-    // Keyed on the invoice and what it owed: retrying the same charge is a
-    // no-op at the processor, while a genuinely different balance is a
-    // genuinely different charge.
-    idempotency_key: `invoice:${invoiceId}:${amountMinor}`,
+    // Keyed on the invoice, what it owed and the card: retrying the same
+    // charge is a no-op at the processor, while a different balance or a new
+    // card is a genuinely different charge. Without the card, a customer who
+    // replaced a declined card could never be charged for that invoice:
+    // Square refuses a key it has seen with different parameters.
+    idempotency_key: `invoice:${invoiceId}:${amountMinor}:${paymentMethod}`,
     metadata: { avcrm_invoice_id: invoiceId, avcrm_branch_id: row.branch_id },
   });
 
