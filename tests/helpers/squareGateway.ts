@@ -43,8 +43,11 @@ export async function startSquare(): Promise<FakeSquare> {
   const requests: RecordedRequest[] = [];
   const payments: FakePayment[] = [];
   const customers: FakeSquare['customers'] = [];
-  /** Square replays the original answer for a repeated idempotency key. */
-  const seen = new Map<string, { status: number; payload: unknown }>();
+  /**
+   * Square replays the original answer for a repeated idempotency key, and
+   * refuses the key outright when the rest of the request has changed.
+   */
+  const seen = new Map<string, { status: number; payload: unknown; request: string }>();
 
   const server: Server = createServer((req, res) => {
     let raw = '';
@@ -70,10 +73,30 @@ export async function startSquare(): Promise<FakeSquare> {
         return json(400, { errors: [{ category: 'INVALID_REQUEST_ERROR', code: 'MISSING_VERSION' }] });
       }
 
-      const replay = (key: string, status: number, payload: unknown): void => {
+      const { idempotency_key: _key, ...params } = body;
+      const request = JSON.stringify(params);
+      /** What Square answers for a key it has seen, or null for a new one. */
+      const answered = (key: string): boolean => {
         const prior = seen.get(`${path}:${key}`);
-        if (prior) return json(prior.status, prior.payload);
-        seen.set(`${path}:${key}`, { status, payload });
+        if (!prior) return false;
+        if (prior.request !== request) {
+          json(400, {
+            errors: [
+              {
+                category: 'INVALID_REQUEST_ERROR',
+                code: 'IDEMPOTENCY_KEY_REUSED',
+                detail: `Different request parameters used for the same idempotency_key: ${key}.`,
+              },
+            ],
+          });
+        } else {
+          json(prior.status, prior.payload);
+        }
+        return true;
+      };
+      const replay = (key: string, status: number, payload: unknown): void => {
+        if (answered(key)) return;
+        seen.set(`${path}:${key}`, { status, payload, request });
         return json(status, payload);
       };
 
@@ -109,8 +132,7 @@ export async function startSquare(): Promise<FakeSquare> {
             payment: { id: paymentId, status: 'FAILED' },
           });
         }
-        const prior = seen.get(`${path}:${body.idempotency_key}`);
-        if (prior) return json(prior.status, prior.payload);
+        if (answered(body.idempotency_key)) return;
         const payment: FakePayment = {
           id: paymentId,
           status: 'COMPLETED',
