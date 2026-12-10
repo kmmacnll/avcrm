@@ -303,6 +303,10 @@ async function raiseScheduledInvoices(
  * "outstanding": an agreement paid by cheque, e-transfer, cash, other or in
  * full up front (YIA) is collected by hand. An older agreement with no
  * payment type keeps the card it always had, as takesCard() says.
+ *
+ * A customer who later saved a card and signed autopay is billed to it
+ * whatever the agreement's box says — the nightly run charges any card on
+ * file — so that counts as card billing too, until the autopay year ends.
  */
 export const CARD_BILLED_SQL = `exists (
   select 1 from contracts card_c
@@ -310,7 +314,14 @@ export const CARD_BILLED_SQL = `exists (
     left join billing_plans card_bp on card_bp.id = card_q.billing_plan_id
   where card_c.id = invoices.contract_id
     and coalesce(card_bp.kind, '') <> 'seasonal_yia'
-    and (card_q.payment_type is null or card_q.payment_type in (${CARD_PAYMENT_TYPES.map((t) => `'${t}'`).join(', ')}))
+    and (
+      card_q.payment_type is null
+      or card_q.payment_type in (${CARD_PAYMENT_TYPES.map((t) => `'${t}'`).join(', ')})
+      or (
+        card_c.payment_method_token is not null
+        and (card_c.autopay_expires_on is null or card_c.autopay_expires_on >= current_date)
+      )
+    )
 )`;
 
 export interface InvoiceFilters {

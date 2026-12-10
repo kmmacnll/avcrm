@@ -1,6 +1,7 @@
 import type { Knex } from 'knex';
 import { db as defaultDb } from '../db/client';
 import type { BranchScope } from '../types/auth';
+import type { PaymentType } from '../types/serviceAgreement';
 import type {
   ChecklistRequirement,
   Contract,
@@ -113,6 +114,8 @@ export interface ContractInput {
 
 export interface ContractWithChecklist extends PublicContract {
   checklist: ContractChecklistItem[];
+  /** How the agreement says it is paid, from its quote; on the single-contract read. */
+  payment_type?: PaymentType | null;
 }
 
 /** Contracts are scoped through their (denormalized) customer's branch. */
@@ -164,7 +167,10 @@ export async function getContract(
   if (!contract) {
     throw notFound('Contract not found');
   }
-  return { ...contract, checklist: await checklistOf(id, db) };
+  const quote = (await db('quotes').where({ id: contract.quote_id }).first('payment_type')) as
+    | { payment_type: PaymentType | null }
+    | undefined;
+  return { ...contract, checklist: await checklistOf(id, db), payment_type: quote?.payment_type ?? null };
 }
 
 /**

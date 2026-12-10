@@ -78,6 +78,34 @@ describe('the roll-up reports', () => {
     assert.ok(list.body.data.some((i: { id: string }) => i.id === invoiceId));
   });
 
+  it('counts an e-Transfer agreement as card billing once the customer signed autopay for a card', async () => {
+    const { token, contract, invoiceId } = await trading();
+    await db('quotes').where({ id: contract.quote_id }).update({ payment_type: 'e_transfer' });
+    const outstanding = async () => {
+      const list = await call(h.server(), 'GET', '/invoices?outstanding=true', { token });
+      return list.body.data.some((i: { id: string }) => i.id === invoiceId);
+    };
+    assert.equal(await outstanding(), false, 'paid by hand: not chased');
+
+    // She saved a card and signed a year of autopay: the nightly run charges
+    // it, so the bill is outstanding on the card, whatever the box says.
+    await db('contracts').where({ id: contract.contract_id }).update({
+      payment_method_token: 'ccof:janice',
+      payment_method_last4: '8633',
+      autopay_signed_at: new Date(),
+      autopay_signature_url: 'signatures/2026/11/autopay.png',
+      autopay_terms: 'I authorize the branch to charge this card.',
+      autopay_signer_name: 'Janice Palmer',
+      autopay_expires_on: '2099-03-31',
+    });
+    assert.equal(await outstanding(), true);
+    const read = await call(h.server(), 'GET', `/contracts/${contract.contract_id}`, { token });
+    assert.equal(read.body.data.payment_type, 'e_transfer', 'the contract screen can say why it differs');
+
+    await db('contracts').where({ id: contract.contract_id }).update({ autopay_expires_on: '2020-03-31' });
+    assert.equal(await outstanding(), false, 'past the signed year, back to being paid by hand');
+  });
+
   it('buckets revenue by the month it was billed for', async () => {
     const { token } = await trading();
     const reply = await call(h.server(), 'GET', '/reports/revenue', { token });
