@@ -22,6 +22,12 @@ import {
   threadAssignees,
 } from '../services/customerProfile';
 import { createAgreement } from '../services/serviceAgreements';
+import {
+  MAX_BODY,
+  MAX_SUBJECT,
+  customerEmailAudience,
+  sendCustomerEmail,
+} from '../services/customerEmail';
 import { NOTE_KINDS, PHONE_TYPES } from '../types/serviceAgreement';
 import { agreementBodySchema } from './serviceAgreements';
 import {
@@ -122,6 +128,46 @@ customersRouter.get(
     );
 
     res.json(result);
+  }),
+);
+
+/**
+ * "Email customers": one note, personalised, to every current customer of a
+ * branch. The office and the branch sign-in only; a door-to-door rep does not
+ * write to the whole book. Corporate names the branch.
+ */
+const emailCustomersRoles = requireRole('corporate', 'branch');
+
+customersRouter.get(
+  '/email-all',
+  emailCustomersRoles,
+  asyncHandler(async (req, res) => {
+    const query = parse(z.object({ branch_id: z.string().uuid().optional() }), req.query);
+    const branchId = resolveWriteBranch(req, query.branch_id);
+    res.json({ data: await customerEmailAudience(branchId) });
+  }),
+);
+
+const emailAllBodySchema = z.object({
+  branch_id: z.string().uuid().optional(),
+  subject: z.string().max(MAX_SUBJECT),
+  body: z.string().max(MAX_BODY),
+  exclude_customer_ids: z.array(z.string().uuid()).max(10_000).default([]),
+});
+
+customersRouter.post(
+  '/email-all',
+  emailCustomersRoles,
+  asyncHandler(async (req, res) => {
+    const body = parse(emailAllBodySchema, req.body);
+    const branchId = resolveWriteBranch(req, body.branch_id);
+    res.status(201).json({
+      data: await sendCustomerEmail(
+        branchId,
+        { subject: body.subject, body: body.body, exclude_customer_ids: body.exclude_customer_ids },
+        resolveActor(req),
+      ),
+    });
   }),
 );
 

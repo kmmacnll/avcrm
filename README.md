@@ -413,6 +413,8 @@ A suspension is only lifted by corporate, never by the automatic refresh.
 | PATCH | `/operators/documents/:documentId/review` | corporate | Approve or reject |
 | GET | `/customers` | any | Paginated; `status`, `search`, `created_by_user_id` |
 | POST | `/customers` | any | |
+| GET | `/customers/email-all` | corporate, branch | Who "Email customers" would reach, the starter email, and when the branch last sent one; corporate passes `branch_id` |
+| POST | `/customers/email-all` | corporate, branch | `{ subject, body, exclude_customer_ids? }`: queues one personalised copy per customer — see [Emailing every customer](#emailing-every-customer) |
 | GET | `/customers/:id` | any | |
 | GET | `/customers/:id/properties` | any | |
 | PATCH | `/customers/:id` | any | |
@@ -1879,6 +1881,34 @@ was claimed with no receipt. A single expense's deductible amount is its
 cost net of GST/HST times the business share, and its GST/HST times the
 business share is an input tax credit. Cells that start like a spreadsheet
 formula are escaped. A branch's own sign-in exports that branch only.
+
+### Emailing every customer
+
+**Email customers** on the Customers page sends one note, written in the
+office, to every current customer of the branch: "thanks for the first day,
+tell us if anything was missed, and if you were happy a five-star review would
+mean a lot". The branch sign-in and ADMIN have the button (ADMIN picks the
+branch); a door-to-door rep does not.
+
+- **Who gets it** fills itself in: the branch's `active` customers with an
+  email on file, one copy per address (a household with two accounts on one
+  inbox gets one). Leads and churned customers are left out. The list can be
+  opened and anybody unticked.
+- **The message** starts as a ready-made draft and is plain text, like every
+  other template. `{{first_name}}`, `{{last_name}}`, `{{branch_name}}` and
+  `{{review_link}}` (`GOOGLE_REVIEW_URL`) are filled in for each customer; the
+  buttons under the box insert them, and **Preview** shows one customer's
+  copy. A misspelt `{{token}}` is refused rather than sent blank. An unsent
+  draft is kept in the browser.
+- **Send** asks once more, naming how many emails, then queues them all in one
+  transaction (all or none). The message queue sends them within a minute or
+  two through the mail driver (SendGrid or SMTP), signed as the branch, with
+  replies going to the branch's inbox. Each is a `message_log` row with
+  `template_code = 'customer_email'` and who sent it; the send is in the audit
+  log as `customer_email.sent`. Opening the dialog again says when the branch
+  last sent one, so it is not sent twice by accident.
+
+The service is `src/services/customerEmail.ts`.
 
 ### Cold email
 
