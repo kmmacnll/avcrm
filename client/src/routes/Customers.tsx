@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
-import { FileUp } from 'lucide-react';
+import { FileUp, Mail } from 'lucide-react';
 import { CUSTOMER_STATUSES, PREFERRED_CONTACTS } from '../../../src/types/models';
 import type { Branch, Customer } from '../../../src/types/models';
 import { PAYMENT_TYPES, type PaymentType } from '../../../src/types/serviceAgreement';
 import { PaymentTypeChecks } from '@/components/PaymentTypeChecks';
+import { EmailCustomersDialog } from '@/components/EmailCustomersDialog';
 import { PageHeader } from '@/components/PageHeader';
 import { DataTable } from '@/components/DataTable';
 import { StatusPill } from '@/components/StatusPill';
@@ -27,10 +28,11 @@ import { useSubmit } from '@/lib/useSubmit';
 type CustomerRow = Customer & { paper_contract_value: string | null };
 
 export function Customers(): JSX.Element {
-  const { isCorporate } = useAuth();
+  const { isCorporate, isBranch } = useAuth();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [addingPaper, setAddingPaper] = React.useState(false);
+  const [emailing, setEmailing] = React.useState(false);
   const status = params.get('status') ?? '';
   const search = params.get('search') ?? '';
 
@@ -63,6 +65,11 @@ export function Customers(): JSX.Element {
         subtitle={`${customers.meta.total} on the books`}
         actions={
           <>
+            {isCorporate || isBranch ? (
+              <Button type="button" variant="secondary" onClick={() => setEmailing(true)}>
+                <Mail className="size-4" /> Email customers
+              </Button>
+            ) : null}
             <Disclosure label="Add lead">
               <NewLeadForm branches={branches} showBranch={isCorporate} onDone={reload} />
             </Disclosure>
@@ -138,6 +145,13 @@ export function Customers(): JSX.Element {
           },
           { header: 'Added', cell: (row) => stamp(row.created_at) },
         ]}
+      />
+
+      <EmailCustomersDialog
+        open={emailing}
+        onOpenChange={setEmailing}
+        branches={branches}
+        chooseBranch={isCorporate}
       />
 
       <PaperContractDialog
