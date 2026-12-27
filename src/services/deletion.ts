@@ -37,6 +37,13 @@ async function purgeContracts(trx: Knex.Transaction, contractIds: string[]): Pro
   const invoiceIds = trx('invoices').whereIn('contract_id', contractIds).select('id');
   await trx('payments').whereIn('invoice_id', invoiceIds).del();
   await trx('invoices').whereIn('contract_id', contractIds).del();
+  // An emailed link the customer signed from names the contract it produced,
+  // and the schema will not have it "completed" without one — so left alone,
+  // it blocks the delete. The link is spent either way: close it. (Where the
+  // quote or the customer is going too, it goes with them.)
+  await trx('signing_requests')
+    .whereIn('contract_id', contractIds)
+    .update({ status: 'cancelled', contract_id: null, completed_at: null });
   // Card setups, checklist ticks and visits (with their photos and review
   // requests) cascade from here.
   return trx('contracts').whereIn('id', contractIds).del();

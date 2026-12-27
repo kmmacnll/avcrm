@@ -37,6 +37,37 @@ describe('deleting records and everything beneath them', () => {
     return { world, corporate, contract, workOrder, invoiceId };
   }
 
+  /**
+   * The same customer, but one who signed from the link they were emailed:
+   * the invitation is kept as completed, and names the contract it produced.
+   */
+  async function signedFromTheEmail() {
+    const signed = await paperwork();
+    const { world, contract } = signed;
+    const [invitation] = await db('signing_requests')
+      .insert({
+        quote_id: contract.quote_id,
+        customer_id: contract.customer_id,
+        branch_id: world.branches.kingston,
+        contract_id: contract.contract_id,
+        sent_to: 'harold@example.test',
+        status: 'completed',
+        completed_at: new Date(),
+        expires_at: new Date(Date.now() + 86_400_000),
+      })
+      .returning('id');
+    return { ...signed, invitationId: invitation!.id as string };
+  }
+
+  /** The branch's own shared sign-in, which is what a branch office uses. */
+  async function branchSignIn(): Promise<string> {
+    const signedIn = await call(h.server(), 'POST', '/auth/sign-in', {
+      body: { choice: 'Kingston', password: '1234' },
+    });
+    assert.equal(signedIn.status, 200, JSON.stringify(signedIn.body));
+    return signedIn.body.data.token as string;
+  }
+
   it('deletes a signed customer with every contract, invoice, payment and visit under them', async () => {
     const { corporate, contract, workOrder, invoiceId } = await paperwork();
 
@@ -65,17 +96,40 @@ describe('deleting records and everything beneath them', () => {
 
   it('lets a branch’s own sign-in delete a signed customer in its branch', async () => {
     const { contract, invoiceId } = await paperwork();
-    const signedIn = await call(h.server(), 'POST', '/auth/sign-in', {
-      body: { choice: 'Kingston', password: '1234' },
-    });
-    assert.equal(signedIn.status, 200, JSON.stringify(signedIn.body));
-    const branch = signedIn.body.data.token as string;
+    const branch = await branchSignIn();
 
     const reply = await call(h.server(), 'DELETE', `/customers/${contract.customer_id}?confirm=DELETE`, { token: branch });
     assert.equal(reply.status, 204, JSON.stringify(reply.body));
     assert.equal(await db('invoices').where({ id: invoiceId }).first(), undefined);
     const audit = await db('audit_log').where({ action: 'customer.deleted', entity_id: contract.customer_id }).first();
     assert.ok(audit, 'who did it is on the record');
+  });
+
+  it('deletes a customer who signed from the emailed link, for a branch’s own sign-in too', async () => {
+    const { contract, invoiceId, invitationId } = await signedFromTheEmail();
+    const branch = await branchSignIn();
+
+    const reply = await call(h.server(), 'DELETE', `/customers/${contract.customer_id}?confirm=DELETE`, { token: branch });
+    assert.equal(reply.status, 204, JSON.stringify(reply.body));
+
+    assert.equal(await db('customers').where({ id: contract.customer_id }).first(), undefined);
+    assert.equal(await db('contracts').where({ id: contract.contract_id }).first(), undefined);
+    assert.equal(await db('invoices').where({ id: invoiceId }).first(), undefined);
+    assert.equal(await db('signing_requests').where({ id: invitationId }).first(), undefined);
+  });
+
+  it('deletes the address or the quote of a customer who signed from the emailed link', async () => {
+    for (const record of ['properties', 'quotes'] as const) {
+      const { corporate, contract } = await signedFromTheEmail();
+      const id = record === 'properties' ? contract.property_id : contract.quote_id;
+
+      const reply = await call(h.server(), 'DELETE', `/${record}/${id}`, { token: corporate });
+      assert.equal(reply.status, 204, `${record}: ${JSON.stringify(reply.body)}`);
+
+      assert.equal(await db(record).where({ id }).first(), undefined, record);
+      assert.equal(await db('contracts').where({ id: contract.contract_id }).first(), undefined, record);
+      assert.ok(await db('customers').where({ id: contract.customer_id }).first(), `${record}: the customer stays`);
+    }
   });
 
   it('deletes nobody without DELETE typed to confirm', async () => {
@@ -110,6 +164,20 @@ describe('deleting records and everything beneath them', () => {
     const quote = await db('quotes').where({ id: contract.quote_id }).first();
     assert.equal(quote?.status, 'presented');
     assert.ok(await db('customers').where({ id: contract.customer_id }).first(), 'the customer stays');
+  });
+
+  it('closes the emailed link that a deleted contract was signed from', async () => {
+    const { corporate, contract, invitationId } = await signedFromTheEmail();
+
+    const reply = await call(h.server(), 'DELETE', `/contracts/${contract.contract_id}`, { token: corporate });
+    assert.equal(reply.status, 204, JSON.stringify(reply.body));
+
+    assert.equal((await db('quotes').where({ id: contract.quote_id }).first())?.status, 'presented');
+    // Not "completed", which would say it is signed, and not live again
+    // either: a new link is sent to sign it again.
+    const invitation = await db('signing_requests').where({ id: invitationId }).first();
+    assert.equal(invitation?.status, 'cancelled');
+    assert.equal(invitation?.contract_id, null);
   });
 
   it('deletes an invoice and its payments, corporate only', async () => {

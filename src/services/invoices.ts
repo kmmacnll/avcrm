@@ -443,17 +443,33 @@ export interface OverdueSummary {
   marked: number;
 }
 
-/** Anything sent, past its date and still short is overdue. */
+/**
+ * Anything sent, past its date and still short is overdue, and the customer
+ * is reminded — once, because only a `sent` invoice gets here.
+ *
+ * Past its date where the branch is. The server keeps UTC, where tomorrow
+ * starts at six in the evening in Regina: going by that told people their
+ * payment was late on the evening it was due. A run for a given day (`asOf`)
+ * goes by that day everywhere.
+ */
 export async function markOverdue(
-  asOf: string = today(),
+  asOf?: string,
   db: Knex = defaultDb,
+  now: Date = new Date(),
 ): Promise<OverdueSummary> {
-  const due = await db('invoices')
-    .where({ status: 'sent' })
-    .andWhere('due_date', '<', asOf)
-    .andWhereRaw('amount_paid < amount_due')
-    .update({ status: 'overdue' })
-    .returning(['id']);
+  const pastDue = db('invoices').where({ status: 'sent' }).andWhereRaw('amount_paid < amount_due');
+  if (asOf) {
+    pastDue.andWhere('due_date', '<', asOf);
+  } else {
+    pastDue.andWhereRaw(
+      `due_date < (
+        select (?::timestamptz at time zone branches.timezone)::date
+          from branches where branches.id = invoices.branch_id
+      )`,
+      [now.toISOString()],
+    );
+  }
+  const due = await pastDue.update({ status: 'overdue' }).returning(['id']);
 
   for (const invoice of due) {
     await enqueueInvoiceMessage(invoice.id, 'invoice_overdue', db);
