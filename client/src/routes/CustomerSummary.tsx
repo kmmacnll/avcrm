@@ -136,7 +136,8 @@ export function CustomerSummary(): JSX.Element {
               {data.branch.name} branch · customer since {date(String(customer.created_at).slice(0, 10))}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          {/* min-w-0, or the long name of an agreement makes the page wider than a phone. */}
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="max-w-full truncate rounded-full border border-border bg-muted px-3 py-1 text-xs text-muted-foreground">
               {active
                 ? `${active.agreement} – Active`

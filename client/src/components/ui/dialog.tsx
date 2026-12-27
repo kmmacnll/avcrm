@@ -23,6 +23,12 @@ const DialogOverlay = React.forwardRef<
 ));
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
+/**
+ * Sized and centred in vw, not percentages: when a page is wider than the
+ * phone it is on, percentages here are of that wider page, and the buttons end
+ * up off the right-hand edge. On a phone it sits at the top of the screen,
+ * clear of the keyboard, and scrolls if it is taller than the screen.
+ */
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
@@ -32,7 +38,8 @@ const DialogContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        'fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border bg-popover p-6 text-popover-foreground shadow-2xl animate-in fade-in-0 zoom-in-95',
+        'fixed left-[50vw] top-1/2 z-50 w-[calc(100vw-1rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border bg-popover p-6 text-popover-foreground shadow-2xl animate-in fade-in-0 zoom-in-95',
+        'max-sm:top-2 max-sm:max-h-[calc(100dvh-1rem)] max-sm:translate-y-0 max-sm:overflow-y-auto',
         className,
       )}
       {...props}
