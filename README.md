@@ -110,6 +110,10 @@ as overdue, which queues the reminder. Safe to run twice in a night — a period
 already invoiced is skipped, and a partial unique index backs that up if two
 runs race.
 
+An invoice is past its date once that day is over where the branch is, not on
+the server: the server keeps UTC, where the next day starts at six in the
+evening in Regina, and a customer is not late on the evening they are due.
+
 It takes an optional date, which runs the pass as if it were that day:
 
 ```bash
@@ -834,6 +838,16 @@ drifting from the rows that explain it. A refund flips the original payment to
 disputed charge has to stay readable — and if that pulls an invoice back under
 its total, the invoice returns to `sent` or `overdue` on its own.
 
+**An e-Transfer, a cheque or cash has to be marked by somebody.** A card
+charged here settles its own invoice; nothing tells the CRM about the others,
+and until it is told, the customer is sent the past-due reminder for a bill
+they have paid. **Mark as paid** is on every unpaid invoice — in the Invoices
+list, in a customer's Invoice History and on the invoice itself — for corporate
+and the branch: it records everything still owing with how it was paid, and
+sends the receipt. If they paid only part of it, record that amount under
+Payments on the invoice; a card charged in Square itself is
+[booked from the customer's page](#charges-made-in-square-itself).
+
 **A failed card charge tells the customer and flags the branch manager**, per
 the spec. Only a card gets the customer email: its wording is about a declined
 card, and a bounced cheque is a conversation for the office rather than an
@@ -961,7 +975,7 @@ link carries the real `/app/…` href so middle-click, "open in new tab" and
 | Quotes | The lifecycle, and **signature capture** — the checklist, the terms, the card token |
 | Contracts | The signed record, its checklist, its visits and its invoices |
 | Dispatch | The board, booking a visit, and driving one to completion with photos |
-| Invoices | Send, record a payment, refund, void |
+| Invoices | Send, mark as paid, record a payment, refund, void |
 | Crew | Compliance per operator, and approving documents |
 | Company | Branches, and adding staff — corporate only |
 | Weather Alerts | The weather bot's rules, tonight's forecast by postal region, and what it decided |

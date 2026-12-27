@@ -5,8 +5,9 @@ import { INVOICE_SENT_EMAIL, PAYMENT_RECEIPT_EMAIL } from '../src/types/billingE
 import { harness } from './helpers/harness';
 import { makeContract } from './helpers/fixtures';
 import { call, login } from './helpers/server';
+import { runBilling } from '../src/jobs/billing';
 import { hashPassword } from '../src/services/auth';
-import { addMonths, billingPeriods } from '../src/services/invoices';
+import { addMonths, billingPeriods, markOverdue } from '../src/services/invoices';
 
 describe('splitting a season into periods', () => {
   it('gives a monthly contract one period per month, ending on season end', () => {
@@ -287,6 +288,55 @@ describe('invoices and what can be done to them', () => {
     assert.equal(reply.status, 403);
   });
 
+  describe('the past-due reminder', () => {
+    /** A bill sent to a customer in Kingston, on Eastern time, due on 15 January. */
+    async function dueOnThe15th(): Promise<string> {
+      const { token, invoice } = await draft();
+      const sent = await call(h.server(), 'POST', `/invoices/${invoice.id}/send`, { token });
+      assert.equal(sent.status, 200, JSON.stringify(sent.body));
+      return invoice.id as string;
+    }
+
+    const statusOf = async (id: string) => (await db('invoices').where({ id }).first('status'))?.status;
+    const reminders = () => db('message_log').where({ template_code: 'invoice_overdue' });
+
+    // Nine in the evening of the 15th in Kingston. The server keeps UTC, where
+    // it is already the 16th.
+    const THAT_EVENING = new Date('2027-01-16T02:00:00Z');
+    const NEXT_MORNING = new Date('2027-01-16T14:00:00Z');
+
+    it('waits for the due date to be over where the branch is, and goes out once', async () => {
+      const id = await dueOnThe15th();
+
+      assert.deepEqual(await markOverdue(undefined, db, THAT_EVENING), { marked: 0 });
+      assert.equal(await statusOf(id), 'sent');
+      assert.equal((await reminders()).length, 0);
+
+      assert.deepEqual(await markOverdue(undefined, db, NEXT_MORNING), { marked: 1 });
+      assert.equal(await statusOf(id), 'overdue');
+      assert.equal((await reminders()).length, 1);
+
+      assert.deepEqual(await markOverdue(undefined, db, new Date('2027-01-17T14:00:00Z')), { marked: 0 });
+      assert.equal((await reminders()).length, 1);
+    });
+
+    it('waits in the nightly run as well', async () => {
+      const id = await dueOnThe15th();
+      await runBilling(undefined, db, THAT_EVENING);
+      assert.equal(await statusOf(id), 'sent');
+      await runBilling(undefined, db, NEXT_MORNING);
+      assert.equal(await statusOf(id), 'overdue');
+    });
+
+    it('goes by the day it is given, for a run on behalf of another one', async () => {
+      const id = await dueOnThe15th();
+      await runBilling('2027-01-15', db);
+      assert.equal(await statusOf(id), 'sent');
+      await runBilling('2027-01-16', db);
+      assert.equal(await statusOf(id), 'overdue');
+    });
+  });
+
   describe('from a branch sign-in', () => {
     /** A branch account for Kingston, as the sign-in screen makes one. */
     async function branchLogin(): Promise<string> {
@@ -334,6 +384,20 @@ describe('invoices and what can be done to them', () => {
       const after = await call(h.server(), 'GET', `/invoices/${invoice.id}`, { token: branch });
       assert.equal(after.body.data.status, 'paid');
       assert.equal(after.body.data.amount_paid, '149.50');
+    });
+
+    it('spares a customer it has marked as paid the past-due reminder', async () => {
+      const invoice = await sentInvoice();
+      const branch = await branchLogin();
+      const paid = await call(h.server(), 'POST', `/invoices/${invoice.id}/payments`, {
+        token: branch,
+        body: { amount: 149.5, method: 'etransfer', status: 'succeeded' },
+      });
+      assert.equal(paid.status, 201, JSON.stringify(paid.body));
+
+      assert.deepEqual(await markOverdue('2027-03-01', db), { marked: 0 });
+      assert.equal((await db('message_log').where({ template_code: 'invoice_overdue' })).length, 0);
+      assert.equal((await db('message_log').where({ template_code: 'payment_receipt' })).length, 1);
     });
 
     it('cannot book a card payment, a failure, or more than is owing', async () => {

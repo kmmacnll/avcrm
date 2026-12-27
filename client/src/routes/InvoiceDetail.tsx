@@ -9,6 +9,7 @@ import { DataTable } from '@/components/DataTable';
 import { StatusPill } from '@/components/StatusPill';
 import { Disclosure } from '@/components/Disclosure';
 import { InlineForm } from '@/components/InlineForm';
+import { MarkPaidButton } from '@/components/MarkPaid';
 import { DownloadButton } from '@/components/FileWidgets';
 import { Field, FieldList, Loading, ErrorNotice } from '@/components/Misc';
 import { Button } from '@/components/ui/button';
@@ -53,14 +54,22 @@ export function InvoiceDetail(): JSX.Element {
         title={`${money(invoice.amount_due)} — ${customer.first_name} ${customer.last_name}`}
         subtitle={`${date(invoice.billing_period_start)} to ${date(invoice.billing_period_end)}`}
         actions={
-          isCorporate ? (
-            <ConfirmDelete
-              what="this invoice"
-              consequences="Every payment recorded against it is deleted too. Nothing is refunded at Square — refund first if money was taken."
-              onConfirm={() => api.del(`/invoices/${invoice.id}`)}
-              onDeleted={() => navigate('/invoices')}
+          <>
+            <MarkPaidButton
+              variant="default"
+              invoice={invoice}
+              customerName={`${customer.first_name} ${customer.last_name}`}
+              onChanged={reload}
             />
-          ) : undefined
+            {isCorporate ? (
+              <ConfirmDelete
+                what="this invoice"
+                consequences="Every payment recorded against it is deleted too. Nothing is refunded at Square — refund first if money was taken."
+                onConfirm={() => api.del(`/invoices/${invoice.id}`)}
+                onDeleted={() => navigate('/invoices')}
+              />
+            ) : null}
+          </>
         }
       />
 

@@ -3,7 +3,7 @@ import { INVOICE_STATUSES } from '../../../src/types/models';
 import type { Invoice } from '../../../src/types/models';
 import { PageHeader } from '@/components/PageHeader';
 import { DataTable } from '@/components/DataTable';
-import { StatusPill } from '@/components/StatusPill';
+import { InvoiceStatus } from '@/components/MarkPaid';
 import { Loading, ErrorNotice } from '@/components/Misc';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -11,13 +11,16 @@ import { useQuery } from '@/lib/useQuery';
 import * as api from '@/lib/api';
 import { date, money } from '@/lib/format';
 
+/** The list names each invoice's customer. */
+type InvoiceRow = Invoice & { customer_name?: string };
+
 export function Invoices(): JSX.Element {
   const [params, setParams] = useSearchParams();
   const status = params.get('status') ?? '';
   const outstanding = params.get('outstanding') === 'true';
 
-  const { data: invoices, loading, error } = useQuery(
-    () => api.list<Invoice>('/invoices', { status, outstanding: outstanding ? true : undefined, page_size: 100 }),
+  const { data: invoices, loading, error, reload } = useQuery(
+    () => api.list<InvoiceRow>('/invoices', { status, outstanding: outstanding ? true : undefined, page_size: 100 }),
     [status, outstanding],
   );
 
@@ -28,10 +31,19 @@ export function Invoices(): JSX.Element {
     setParams(next, { replace: true });
   };
 
-  if (loading) return <Loading />;
+  // Not on a reload: marking one paid keeps your place in the list.
+  if (loading && !invoices) return <Loading />;
   if (error) return <ErrorNotice message={error} />;
   if (!invoices) return <Loading />;
 
+  const statusOf = (row: InvoiceRow, className: string): JSX.Element => (
+    <InvoiceStatus
+      invoice={row}
+      customerName={row.customer_name || 'This customer'}
+      onChanged={reload}
+      className={className}
+    />
+  );
   const owed = invoices.data.reduce((sum, row) => sum + (Number(row.amount_due) - Number(row.amount_paid)), 0);
 
   return (
@@ -77,9 +89,12 @@ export function Invoices(): JSX.Element {
           {
             header: 'Customer',
             cell: (row) => (
-              <Link className="text-primary hover:underline" to={`/invoices/${row.id}`}>
-                {(row as Invoice & { customer_name?: string }).customer_name || 'Customer'}
-              </Link>
+              <>
+                <Link className="text-primary hover:underline" to={`/invoices/${row.id}`}>
+                  {row.customer_name || 'Customer'}
+                </Link>
+                {statusOf(row, 'mt-2 lg:hidden')}
+              </>
             ),
           },
           {
@@ -90,7 +105,7 @@ export function Invoices(): JSX.Element {
           { header: 'Amount', numeric: true, cell: (row) => money(row.amount_due) },
           { header: 'Paid', numeric: true, cell: (row) => money(row.amount_paid) },
           { header: 'Owing', numeric: true, cell: (row) => money(Number(row.amount_due) - Number(row.amount_paid)) },
-          { header: 'Status', cell: (row) => <StatusPill status={row.status} /> },
+          { header: 'Status', cell: (row) => statusOf(row, 'max-lg:hidden') },
         ]}
       />
     </>

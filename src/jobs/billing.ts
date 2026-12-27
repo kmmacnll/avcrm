@@ -5,7 +5,6 @@ import {
   generateInvoicesForContract,
   markOverdue,
   sendInvoice,
-  today,
 } from '../services/invoices';
 import { chargeInvoice } from '../services/payments';
 import { logger } from '../utils/logger';
@@ -19,7 +18,8 @@ import { logger } from '../utils/logger';
  *   2. Charge every outstanding invoice that has a card on file, which is
  *      what capturing a reusable payment method was for.
  *   3. Mark anything still sent, past its date and short as overdue, which
- *      queues the reminder.
+ *      queues the reminder. Its date is over when the day is over where the
+ *      branch is, not on the server.
  *
  *   npm run job:billing
  *
@@ -39,9 +39,12 @@ export interface BillingSummary {
 }
 
 export async function runBilling(
-  asOf: string = today(),
+  /** Runs the pass as if it were this day. Without it, it is today. */
+  forDay?: string,
   db: Knex = defaultDb,
+  now: Date = new Date(),
 ): Promise<BillingSummary> {
+  const asOf = forDay ?? now.toISOString().slice(0, 10);
   const summary: BillingSummary = {
     ran_for: asOf,
     contracts_considered: 0,
@@ -119,7 +122,7 @@ export async function runBilling(
     }
   }
 
-  const overdue = await markOverdue(asOf, db);
+  const overdue = await markOverdue(forDay, db, now);
   summary.marked_overdue = overdue.marked;
 
   logger.info(summary, 'Billing run complete');

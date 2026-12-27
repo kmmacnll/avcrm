@@ -27,6 +27,7 @@ import { DataTable } from '@/components/DataTable';
 import { Disclosure } from '@/components/Disclosure';
 import { InlineForm } from '@/components/InlineForm';
 import { ListTable } from '@/components/ListTable';
+import { InvoiceStatus } from '@/components/MarkPaid';
 import { ErrorNotice, Loading } from '@/components/Misc';
 import { StatusPill } from '@/components/StatusPill';
 import { Badge } from '@/components/ui/badge';
@@ -177,7 +178,7 @@ export function CustomerSummary(): JSX.Element {
         </div>
 
         {/* A branch sees its own customers' bills, as on its Invoices screen; raising one stays corporate's. */}
-        {isCorporate || isBranch ? <InvoicesCard summary={data} canCreate={isCorporate} /> : null}
+        {isCorporate || isBranch ? <InvoicesCard summary={data} canCreate={isCorporate} onChanged={reload} /> : null}
 
         {isCorporate || isBranch ? <SquarePaymentsCard customerId={customer.id} /> : null}
 
@@ -627,7 +628,16 @@ const today = (): string => new Date().toLocaleDateString('en-CA');
 const inDays = (days: number): string => new Date(Date.now() + days * 86_400_000).toLocaleDateString('en-CA');
 
 /** Every bill this customer has had, on any contract, active or ended. */
-function InvoicesCard({ summary, canCreate }: { summary: Summary; canCreate: boolean }): JSX.Element {
+function InvoicesCard({
+  summary,
+  canCreate,
+  onChanged,
+}: {
+  summary: Summary;
+  canCreate: boolean;
+  /** The balance at the top of the page is the summary's. */
+  onChanged: () => void;
+}): JSX.Element {
   const navigate = useNavigate();
   const customerId = summary.customer.id;
   const invoices = useQuery(() => api.list<Invoice>('/invoices', { customer_id: customerId, page_size: 100 }), [customerId]);
@@ -639,6 +649,17 @@ function InvoicesCard({ summary, canCreate }: { summary: Summary; canCreate: boo
     .filter((r) => r.status === 'sent' || r.status === 'overdue')
     .reduce((sum, r) => sum + Number(r.amount_due) - Number(r.amount_paid), 0);
   const paid = rows.reduce((sum, r) => sum + Number(r.amount_paid), 0);
+  const statusOf = (row: Invoice, className: string): JSX.Element => (
+    <InvoiceStatus
+      invoice={row}
+      customerName={`${summary.customer.first_name} ${summary.customer.last_name}`}
+      onChanged={() => {
+        invoices.reload();
+        onChanged();
+      }}
+      className={className}
+    />
+  );
 
   return (
     <Card id="invoices" className="min-w-0 scroll-mt-4">
@@ -674,19 +695,22 @@ function InvoicesCard({ summary, canCreate }: { summary: Summary; canCreate: boo
               {
                 header: 'Invoice',
                 cell: (row) => (
-                  <Link className="text-primary hover:underline" to={`/invoices/${row.id}`} onClick={(e) => e.stopPropagation()}>
-                    #{row.id.slice(0, 8).toUpperCase()}
-                    <span className="block text-xs text-muted-foreground">
-                      {date(row.billing_period_start)} – {date(row.billing_period_end)}
-                    </span>
-                  </Link>
+                  <>
+                    <Link className="text-primary hover:underline" to={`/invoices/${row.id}`} onClick={(e) => e.stopPropagation()}>
+                      #{row.id.slice(0, 8).toUpperCase()}
+                      <span className="block text-xs text-muted-foreground">
+                        {date(row.billing_period_start)} – {date(row.billing_period_end)}
+                      </span>
+                    </Link>
+                    {statusOf(row, 'mt-2 xl:hidden')}
+                  </>
                 ),
                 searchValue: (row) => `${row.id.slice(0, 8)} ${date(row.billing_period_start)}`,
               },
               { header: 'Due', cell: (row) => date(row.due_date), sortValue: (row) => row.due_date },
               { header: 'Amount', numeric: true, cell: (row) => money(row.amount_due), sortValue: (row) => Number(row.amount_due) },
               { header: 'Paid', numeric: true, cell: (row) => money(row.amount_paid), sortValue: (row) => Number(row.amount_paid) },
-              { header: 'Status', cell: (row) => <StatusPill status={row.status} />, sortValue: (row) => row.status },
+              { header: 'Status', cell: (row) => statusOf(row, 'max-xl:hidden'), sortValue: (row) => row.status },
             ]}
           />
         )}
